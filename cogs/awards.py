@@ -1,6 +1,7 @@
 import logging
 from collections import defaultdict
 
+import discord
 from discord.ext import commands
 from sqlalchemy import select
 
@@ -9,13 +10,15 @@ from utils import config
 
 log = logging.getLogger(__name__)
 
+AWARDS_GUILD_ID = 929895874799226881
+
 NOMINATE_STATE_KEY = "nominate_state"
 
 NOMINATE_HALF_KEY = "nominate_half"
 
 VOTING_STATE_KEY = "voting_state"
 
-NOMINATE_MESSAGE = "Hello.\n\nYou are considered an active or otherwise notable member of the awesome titanfall server. We will be hosting a fun server awards ceremony on our 4th anniversary, Friday, January 8th, 2027 at 8:00 PM EST. We need YOUR help in nominating other members for awards. Nominations will close January 1st, 2027. When they close, I will dm you again asking you to pick your choice from the nominees. When you are ready, please type `,nominate` in this dm. Your nominations will be kept confidential. Joke nominations will be ignored (e.g. Clair Obscure: Expedition 33). Please do not nominate yourself for any award, it will be ignored. If you make a mistake or change your mind, you may re-run the command, which will overwrite your previous responses. If you have any questions, please dm Bobbyperson.\n\nThank you for your time and effort."
+NOMINATE_MESSAGE = "Hello.\n\nYou are considered an active or otherwise notable member of the awesome titanfall server. We will be hosting a fun server awards ceremony on our 5th anniversary, Friday, January 9th, 2027 at 8:00 PM EST. We need YOUR help in nominating other members for awards. Nominations will close January 1st, 2027. When they close, I will dm you again asking you to pick your choice from the nominees. When you are ready, please type `,nominate` in this dm. **Even if you already nominated mid-year, please nominate again!** Your mid-year nominations are saved and count separately, so nominating now adds to them and won't overwrite them. Your nominations will be kept confidential. Joke nominations will be ignored. Please do not nominate yourself for any award, it will be ignored. If you make a mistake or change your mind, you may re-run the command, which will overwrite your previous responses from this round. If you have any questions, please dm Bobbyperson.\n\nThank you for your time and effort."
 
 HALF_NOMINATE_MESSAGE = "Hello.\n\nWe're about halfway through the year, and it's easy for great moments from earlier on to be forgotten by the time our annual awards ceremony rolls around. So we're doing a mid-year check-in: if there's anything memorable from the last few months you'd like to nominate someone for, now's a great time to jot it down. When you're ready, please type `,nominate` in this dm. Your nominations will be kept confidential, and you'll get another chance to add to or update them closer to the ceremony. Joke nominations will be ignored (e.g. Clair Obscure: Expedition 33). Please do not nominate yourself for any award, it will be ignored. If you make a mistake or change your mind, you may re-run the command, which will overwrite your previous responses. If you have any questions, please dm Bobbyperson.\n\nThank you for your time and effort."
 
@@ -167,7 +170,44 @@ class Awards(commands.Cog):
         async with self.client.session as session:
             async with session.begin():
                 result = await session.get(AwardUsers, str(user_id))
-                return result is not None
+        if result is None:
+            return False
+        try:
+            await self.__fetch_member(user_id)
+        except discord.NotFound:
+            return False
+        return True
+
+    async def __fetch_member(self, user_id: int | str) -> discord.Member:
+        """Fetch a member of the awards server. Raises discord.NotFound if they left."""
+        guild = self.client.get_guild(AWARDS_GUILD_ID)
+        if guild is None:
+            raise RuntimeError("awards server is unavailable")
+        # ask discord directly, the member cache can be stale
+        return await guild.fetch_member(int(user_id))
+
+    async def __dm_member(self, ctx, user_id: str, message: str) -> bool:
+        """DM a user only if they are still in the server. Returns whether it was sent."""
+        try:
+            member = await self.__fetch_member(user_id)
+            await member.send(message)
+            return True
+        except discord.NotFound:
+            await ctx.send(f"Skipped {user_id}: no longer in the server")
+        except Exception as e:
+            log.error(f"Failed to send message to user {user_id}: {e}")
+            await ctx.send(f"Failed to send message to user {user_id}: {e}")
+        return False
+
+    async def __dm_award_users(self, ctx, message: str) -> None:
+        async with self.client.session as session:
+            result = await session.execute(select(AwardUsers.user_id).distinct())
+            user_ids = result.scalars().all()
+
+        sent = 0
+        for user_id in user_ids:
+            sent += await self.__dm_member(ctx, user_id, message)
+        await ctx.send(f"Sent DMs to {sent}/{len(user_ids)} users")
 
     # events
     @commands.Cog.listener()
@@ -221,20 +261,10 @@ class Awards(commands.Cog):
     @commands.is_owner()
     async def startvoting(self, ctx):
         await self.__set_voting(True)
-        async with self.client.session as session:
-            result = await session.execute(select(AwardUsers.user_id).distinct())
-            user_ids = result.scalars().all()
-            for user_id in user_ids:
-                try:
-                    # get user from id
-                    user = await self.client.fetch_user(int(user_id))
-                    # send message to user
-                    await user.send(
-                        "Hello.\n\nThe second phase of voting has begun. Please type `,vote` in this dm to vote for your favorite nominees. You may vote for yourself this time around. Voting ends Thursday. Please do not share who you voted for until after January 9th, as to avoid spoiling the winners.\n\n**Please join us for our award ceremony on our 4th anniversary, Friday, January 9th, 2026 at 8:00 PM EST.** It will be recorded if you cannot attend. Also deadass I wanted to send this out ages ago but I got the Flu sorry."
-                    )
-                except Exception as e:
-                    log.error(f"Failed to send message to user {user_id}: {e}")
-                    await ctx.send(f"Failed to send message to user {user_id}: {e}")
+        await self.__dm_award_users(
+            ctx,
+            "Hello.\n\nThe second phase of voting has begun. Please type `,vote` in this dm to vote for your favorite nominees. You may vote for yourself this time around. Voting closes 1 hour before the ceremony. Please do not share who you voted for until after the ceremony, as to avoid spoiling the winners.\n\n**Please join us for our award ceremony on our 5th anniversary, Friday, January 8th, 2027 at 8:00 PM EST.** It will be recorded if you cannot attend.",
+        )
         await ctx.send("Voting started")
 
     @commands.command()
@@ -291,18 +321,7 @@ class Awards(commands.Cog):
         await self.__set_nominate(True)
         await self.__set_nominate_half(False)
 
-        async with self.client.session as session:
-            result = await session.execute(select(AwardUsers.user_id).distinct())
-            user_ids = result.scalars().all()
-            for user_id in user_ids:
-                try:
-                    # get user from id
-                    user = await self.client.fetch_user(int(user_id))
-                    # send message to user
-                    await user.send(NOMINATE_MESSAGE)
-                except Exception as e:
-                    log.error(f"Failed to send message to user {user_id}: {e}")
-                    await ctx.send(f"Failed to send message to user {user_id}: {e}")
+        await self.__dm_award_users(ctx, NOMINATE_MESSAGE)
         await ctx.send("Nominations started")
 
     @commands.command()
@@ -312,19 +331,15 @@ class Awards(commands.Cog):
         await self.__set_nominate(True)
         await self.__set_nominate_half(True)
 
-        async with self.client.session as session:
-            result = await session.execute(select(AwardUsers.user_id).distinct())
-            user_ids = result.scalars().all()
-            for user_id in user_ids:
-                try:
-                    # get user from id
-                    user = await self.client.fetch_user(int(user_id))
-                    # send message to user
-                    await user.send(HALF_NOMINATE_MESSAGE)
-                except Exception as e:
-                    log.error(f"Failed to send message to user {user_id}: {e}")
-                    await ctx.send(f"Failed to send message to user {user_id}: {e}")
+        await self.__dm_award_users(ctx, HALF_NOMINATE_MESSAGE)
         await ctx.send("Mid-year nominations started")
+
+    @commands.command()
+    @commands.is_owner()
+    async def stopnominate(self, ctx):
+        """Close nominations. Existing nominations are kept."""
+        await self.__set_nominate(False)
+        await ctx.send("Nominations closed")
 
     @commands.command()
     @commands.max_concurrency(1, commands.BucketType.user)
@@ -361,6 +376,8 @@ class Awards(commands.Cog):
             "Best quote (go to #quotes and copy the message link and paste it here)",
             "Shining beacon (most positively influential person)",
             "Most impactful member: who has had the most positive impact on the server/community? Please also specify how/why.",
+            "Best duo (name both people)",
+            "Worst take of the year (include who said it and what the take was, or a message link)",
             "Who is your member of the year? This is our main award for the year. You may nominate anyone for any reason, but you MUST include a brief explanation for your nomination.",
         ]
         answers = []
@@ -405,15 +422,9 @@ class Awards(commands.Cog):
                     award_user = AwardUsers(user_id=str(user_id))
                     session.add(award_user)
             if await self.__get_nominate():
-                try:
-                    user = await self.client.fetch_user(int(user_id))
-                    if half:
-                        await user.send(HALF_NOMINATE_MESSAGE)
-                    else:
-                        await user.send(NOMINATE_MESSAGE)
-                except Exception as e:
-                    log.error(f"Failed to send message to user {user_id}: {e}")
-                    await ctx.send(f"Failed to send message to user {user_id}: {e}")
+                await self.__dm_member(
+                    ctx, user_id, HALF_NOMINATE_MESSAGE if half else NOMINATE_MESSAGE
+                )
         await ctx.send("Users added to nomination list.")
 
     @commands.command()
@@ -444,7 +455,10 @@ class Awards(commands.Cog):
         lines = []
         for user_id in user_ids:
             try:
-                user = await self.client.fetch_user(int(user_id))
+                # prefer the cache, fetching everyone hits discord's rate limit
+                user = self.client.get_user(
+                    int(user_id)
+                ) or await self.client.fetch_user(int(user_id))
                 lines.append(f"{user} ({user_id})")
             except Exception:
                 lines.append(f"Unknown user ({user_id})")
@@ -461,20 +475,10 @@ class Awards(commands.Cog):
     @commands.command()
     @commands.is_owner()
     async def revote(self, ctx):
-        async with self.client.session as session:
-            result = await session.execute(select(AwardUsers.user_id).distinct())
-            user_ids = result.scalars().all()
-            for user_id in user_ids:
-                try:
-                    # get user from id
-                    user = await self.client.fetch_user(int(user_id))
-                    # send message to user
-                    await user.send(
-                        "Hello. There was a bug in the vote recording. This has caused all responses to be unusable. **Please re-vote as soon as possible.** The voting deadline has been extended to 1 hour before the awards ceremony. You may vote again with `,vote`."
-                    )
-                except Exception as e:
-                    log.error(f"Failed to send message to user {user_id}: {e}")
-                    await ctx.send(f"Failed to send message to user {user_id}: {e}")
+        await self.__dm_award_users(
+            ctx,
+            "Hello. There was a bug in the vote recording. This has caused all responses to be unusable. **Please re-vote as soon as possible.** The voting deadline has been extended to 1 hour before the awards ceremony. You may vote again with `,vote`.",
+        )
         await ctx.send("Revote started")
 
 
