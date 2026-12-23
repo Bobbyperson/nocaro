@@ -18,7 +18,7 @@ NOMINATE_HALF_KEY = "nominate_half"
 
 VOTING_STATE_KEY = "voting_state"
 
-NOMINATE_MESSAGE = "Hello.\n\nYou are considered an active or otherwise notable member of the awesome titanfall server. We will be hosting a fun server awards ceremony on our 5th anniversary, Friday, January 9th, 2027 at 8:00 PM EST. We need YOUR help in nominating other members for awards. Nominations will close January 1st, 2027. When they close, I will dm you again asking you to pick your choice from the nominees. When you are ready, please type `,nominate` in this dm. **Even if you already nominated mid-year, please nominate again!** Your mid-year nominations are saved and count separately, so nominating now adds to them and won't overwrite them. Your nominations will be kept confidential. Joke nominations will be ignored. Please do not nominate yourself for any award, it will be ignored. If you make a mistake or change your mind, you may re-run the command, which will overwrite your previous responses from this round. If you have any questions, please dm Bobbyperson.\n\nThank you for your time and effort."
+NOMINATE_MESSAGE = "Hello.\n\nYou are considered an active or otherwise notable member of the awesome titanfall server. We will be hosting a fun server awards ceremony on our 5th anniversary, <t:1799542800:F>. We need YOUR help in nominating other members for awards. Nominations will close January 1st, 2027. When they close, I will dm you again asking you to pick your choice from the nominees. When you are ready, please type `,nominate` in this dm. **Even if you already nominated mid-year, please nominate again!** Your mid-year nominations are saved and count separately, so nominating now adds to them and won't overwrite them. Your nominations will be kept confidential. Joke nominations will be ignored. Please do not nominate yourself for any award, it will be ignored. If you make a mistake or change your mind, you may re-run the command, which will overwrite your previous responses from this round. If you have any questions, please dm Bobbyperson.\n\nThank you for your time and effort."
 
 HALF_NOMINATE_MESSAGE = "Hello.\n\nWe're about halfway through the year, and it's easy for great moments from earlier on to be forgotten by the time our annual awards ceremony rolls around. So we're doing a mid-year check-in: if there's anything memorable from the last few months you'd like to nominate someone for, now's a great time to jot it down. When you're ready, please type `,nominate` in this dm. Your nominations will be kept confidential, and you'll get another chance to add to or update them closer to the ceremony. Joke nominations will be ignored (e.g. Clair Obscure: Expedition 33). Please do not nominate yourself for any award, it will be ignored. If you make a mistake or change your mind, you may re-run the command, which will overwrite your previous responses. If you have any questions, please dm Bobbyperson.\n\nThank you for your time and effort."
 
@@ -263,7 +263,7 @@ class Awards(commands.Cog):
         await self.__set_voting(True)
         await self.__dm_award_users(
             ctx,
-            "Hello.\n\nThe second phase of voting has begun. Please type `,vote` in this dm to vote for your favorite nominees. You may vote for yourself this time around. Voting closes 1 hour before the ceremony. Please do not share who you voted for until after the ceremony, as to avoid spoiling the winners.\n\n**Please join us for our award ceremony on our 5th anniversary, Friday, January 8th, 2027 at 8:00 PM EST.** It will be recorded if you cannot attend.",
+            "Hello.\n\nThe second phase of voting has begun. Please type `,vote` in this dm to vote for your favorite nominees. You may vote for yourself this time around. Voting closes 1 hour before the ceremony. Please do not share who you voted for until after the ceremony, as to avoid spoiling the winners.\n\n**Please join us for our award ceremony on our 5th anniversary, <t:1799542800:F>.** It will be recorded if you cannot attend.",
         )
         await ctx.send("Voting started")
 
@@ -333,6 +333,41 @@ class Awards(commands.Cog):
 
         await self.__dm_award_users(ctx, HALF_NOMINATE_MESSAGE)
         await ctx.send("Mid-year nominations started")
+
+    @commands.command()
+    @commands.is_owner()
+    async def fixnominatedate(self, ctx):
+        """Correct the ceremony date in nomination DMs that were already sent."""
+        wrong = "Friday, January 9th, 2027 at 8:00 PM EST"
+        right = "<t:1799542800:F>"
+
+        async with self.client.session as session:
+            result = await session.execute(select(AwardUsers.user_id).distinct())
+            user_ids = result.scalars().all()
+
+        edited = 0
+        for user_id in user_ids:
+            try:
+                user = await self.client.fetch_user(int(user_id))
+                dm = user.dm_channel or await user.create_dm()
+                found = False
+                async for message in dm.history(limit=200):
+                    if (
+                        message.author.id == self.client.user.id
+                        and wrong in message.content
+                    ):
+                        await message.edit(
+                            content=message.content.replace(wrong, right)
+                        )
+                        found = True
+                if found:
+                    edited += 1
+                else:
+                    await ctx.send(f"No message to fix for user {user_id}")
+            except Exception as e:
+                log.error(f"Failed to edit message for user {user_id}: {e}")
+                await ctx.send(f"Failed to edit message for user {user_id}: {e}")
+        await ctx.send(f"Fixed DMs for {edited}/{len(user_ids)} users")
 
     @commands.command()
     @commands.is_owner()
